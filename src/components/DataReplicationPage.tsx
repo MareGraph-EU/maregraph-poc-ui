@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Download, Server, RefreshCw, Layers, Database } from 'lucide-react';
+import { Download, Server, RefreshCw, Layers, Database, Settings } from 'lucide-react';
 import type { Dataset } from '../util/types';
 
 interface DataReplicationPageProps {
@@ -16,18 +16,19 @@ export function DataReplicationPage({ datasets }: DataReplicationPageProps) {
 
     const [selectedService, setSelectedService] = useState<string>(dataServices.length > 0 ? dataServices[0].id : '');
     const [targetStore, setTargetStore] = useState<string>('oxigraph');
-    const [targetUrl, setTargetUrl] = useState<string>('http://localhost:7878/query');
+    const [targetUrl, setTargetUrl] = useState<string>('http://target_store:7878/store');
+    const [follow, setFollow] = useState<string>('false');
+    const [after, setAfter] = useState<string>('');
+    const [before, setBefore] = useState<string>('');
 
     const defaultPorts: Record<string, string> = {
         oxigraph: '7878:7878',
         virtuoso: '8890:8890',
-        graphdb: '7200:7200'
     }
 
     const defaultImages: Record<string, string> = {
-        oxigraph: 'oxigraph/oxigraph:latest',
-        virtuoso: 'openlink/virtuoso-opensource-7:latest',
-        graphdb: 'ontotext/graphdb:10.8.0'
+        oxigraph: 'ghcr.io/oxigraph/oxigraph:latest',
+        virtuoso: 'openlink/virtuoso-opensource-7:latest'
     }
 
     const handleDownload = (e: React.FormEvent) => {
@@ -44,10 +45,17 @@ services:
     environment:
       - LDES=${accessUrl}
       - SPARQL_ENDPOINT=${targetUrl}
-      - TARGET_TRIPLE_STORE=${targetStore.toUpperCase()}
+      - FOLLOW=${follow}
+      - OPERATION_MODE=${follow === 'true' ? 'Sync' : 'Replication'}
+      - MATERIALIZE=true
+      - AFTER=${after ? new Date(after).toISOString() : new Date("1000-01-01T00:00:00Z").toISOString()}
+      - BEFORE=${before ? new Date(before).toISOString() : new Date("9999-12-31T23:59:59Z").toISOString()}
+      - SHAPE=
+      - TARGET_GRAPH=
     depends_on:
       - target_store
-    restart: unless-stopped
+    networks:
+      - ldes
 
   target_store:
     image: ${defaultImages[targetStore]}
@@ -55,6 +63,11 @@ services:
     ports:
       - "${defaultPorts[targetStore]}"
     restart: unless-stopped
+    networks:
+      - ldes
+
+networks:
+  ldes:
 `;
 
         const blob = new Blob([composeContent], { type: 'text/yaml' });
@@ -83,12 +96,18 @@ services:
                     Use this pipeline to replicate an incoming Linked Data Event Stream (LDES) and continuously synchronize it with a SPARQL-compliant triple store of your choice.
                 </p>
 
+                <div className="bg-blue-50/80 rounded-lg p-4 border border-blue-100 mt-2 text-sm text-blue-900 shadow-sm mt-4">
+                    <p>
+                        <strong>Note:</strong> To run this pipeline locally, you must have <strong>Docker</strong> and <strong>Docker Compose</strong> installed on your system.
+                        You can find the installation instructions <a href="https://docs.docker.com/get-docker/" target="_blank" rel="noopener noreferrer" className="text-blue-700 underline hover:text-blue-800">here</a>.
+                    </p>
+                </div>
+
                 <div className="bg-indigo-50/50 rounded-lg p-4 border border-indigo-100 mt-4 text-xs text-indigo-900 space-y-2">
                     <strong>How it works:</strong>
                     <ul className="list-disc leading-relaxed pl-4 text-indigo-800">
-                        <li>Select an upstream DataService interface catalogued within the web platform.</li>
+                        <li>Select an upstream LDES Data Service.</li>
                         <li>Choose your desired destination SPARQL triple store engine.</li>
-                        <li>Define where it will be mounted locally or on your remote private cloud.</li>
                         <li>Download the auto-generated <code>docker-compose.yml</code> file.</li>
                         <li>Run <code>docker-compose up -d</code> to spin up both your graph engine and the synchronization connector.</li>
                     </ul>
@@ -132,7 +151,6 @@ services:
                             {[
                                 { id: 'oxigraph', name: 'Oxigraph' },
                                 { id: 'virtuoso', name: 'Virtuoso' },
-                                { id: 'graphdb', name: 'GraphDB' },
                             ].map((engine) => (
                                 <label
                                     key={engine.id}
@@ -145,9 +163,8 @@ services:
                                         checked={targetStore === engine.id}
                                         onChange={(e) => {
                                             setTargetStore(e.target.value);
-                                            if (e.target.value === 'oxigraph') setTargetUrl('http://target_store:7878/query');
-                                            if (e.target.value === 'virtuoso') setTargetUrl('http://target_store:8890/sparql');
-                                            if (e.target.value === 'graphdb') setTargetUrl('http://target_store:7200/repositories/ldes');
+                                            if (e.target.value === 'oxigraph') setTargetUrl(follow === 'true' ? 'http://target_store:7878/update' : 'http://target_store:7878/store');
+                                            if (e.target.value === 'virtuoso') setTargetUrl(follow === 'true' ? 'http://target_store:8890/sparql' : 'http://target_store:8890/sparql-graph-crud/');
                                         }}
                                         className="hidden"
                                     />
@@ -172,6 +189,48 @@ services:
                             placeholder="http://target_store:PORT/query"
                             required
                         />
+                    </div>
+
+                    {/* Synchronisation Configuration */}
+                    <div className="space-y-4">
+                        <label className="flex items-center gap-2 text-sm font-semibold text-gray-800">
+                            <Settings className="w-4 h-4 text-indigo-500" />
+                            4. Replication Settings
+                        </label>
+
+                        {/* Follow (Sync) Toggle */}
+                        <div className="flex items-center justify-between bg-gray-50 border border-gray-200 rounded-lg p-4">
+                            <div>
+                                <h4 className="text-sm font-semibold text-gray-900 mb-1">Continuous Synchronization (Follow)</h4>
+                                <p className="text-xs text-gray-500">Keep running and wait for new data updates.</p>
+                            </div>
+                            <label className="relative inline-flex items-center cursor-pointer">
+                                <input type="checkbox" className="sr-only" checked={follow === 'true'} onChange={(e) => {
+                                    const isFollow = e.target.checked;
+                                    setFollow(isFollow ? 'true' : 'false');
+                                    if (targetStore === 'oxigraph') {
+                                        setTargetUrl(isFollow ? 'http://target_store:7878/update' : 'http://target_store:7878/store');
+                                    } else if (targetStore === 'virtuoso') {
+                                        setTargetUrl(isFollow ? 'http://target_store:8890/sparql' : 'http://target_store:8890/sparql-graph-crud/');
+                                    }
+                                }} />
+                                <div className={`w-11 h-6 rounded-full transition-colors flex items-center px-0.5 focus-within:ring-4 focus-within:ring-indigo-300 ${follow === 'true' ? 'bg-indigo-600' : 'bg-gray-200'}`}>
+                                    <div className={`bg-white w-5 h-5 rounded-full shadow-sm transform transition-transform ${follow === 'true' ? 'translate-x-5' : 'translate-x-0'}`} />
+                                </div>
+                            </label>
+                        </div>
+
+                        {/* After and Before dates */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div className="space-y-1">
+                                <label className="text-xs font-semibold text-gray-700">Filter After Date (Optional)</label>
+                                <input type="date" value={after} onChange={(e) => setAfter(e.target.value)} className="w-full text-sm rounded-lg border border-gray-300 px-3 py-2 bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-colors" />
+                            </div>
+                            <div className="space-y-1">
+                                <label className="text-xs font-semibold text-gray-700">Filter Before Date (Optional)</label>
+                                <input type="date" value={before} onChange={(e) => setBefore(e.target.value)} className="w-full text-sm rounded-lg border border-gray-300 px-3 py-2 bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-colors" />
+                            </div>
+                        </div>
                     </div>
 
                     <hr className="my-2 border-gray-100" />
